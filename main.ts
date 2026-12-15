@@ -135,7 +135,7 @@ function ingestEvent(ev: any): void {
   if (ev.event === "CreateEvent") {
     const c = coinFor(mint, t || nowT);
     const vt = num(ev.virtual_token_reserves), vs = num(ev.virtual_sol_reserves) || num(ev.virtual_quote_reserves);
-    if (vt > 0 && vs > 0) { c.price = vs / vt; c.createPrice = c.price; }
+    if (vt > 0 && vs > 0) { c.price = vs / LAMPORTS / vt; c.createPrice = c.price; }
     c.createT = t || nowT;
     c.lastT = t || nowT;
     return;
@@ -148,7 +148,7 @@ function ingestEvent(ev: any): void {
   const c = coinFor(mint, t || nowT);
   const vt = num(ev.virtual_token_reserves);
   const vs = num(ev.virtual_sol_reserves) || num(ev.virtual_quote_reserves);
-  if (vt > 0 && vs > 0) c.price = vs / vt;
+  if (vt > 0 && vs > 0) c.price = vs / LAMPORTS / vt; // SOL per token base unit
   const real = num(ev.real_sol_reserves) || num(ev.real_quote_reserves);
   if (real > 0) c.realSol = real / LAMPORTS;
   c.lastT = t || nowT;
@@ -358,7 +358,7 @@ function handle(msg: any): void {
       const c = coins.get(m.mint);
       if (!c) continue;
       const vt = num(m.virtual_token_reserves), vq = num(m.virtual_quote_reserves);
-      if (vt > 0 && vq > 0) c.price = vq / vt;
+      if (vt > 0 && vq > 0) c.price = vq / LAMPORTS / vt;
       const rq = num(m.real_quote_reserves);
       if (rq > 0) c.realSol = rq / LAMPORTS;
     }
