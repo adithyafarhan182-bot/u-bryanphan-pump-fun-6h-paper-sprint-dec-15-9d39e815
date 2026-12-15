@@ -52,17 +52,17 @@ const LAMPORTS = 1e9;
 
 // ---- strategy constants (tuned on dev grade-local, kept round for the
 // unseen final window; nothing here is fitted to individual coins) ----
-const SNIPE_AGE_SEC = 90;        // only a coin's first minute and a half
+const SNIPE_AGE_SEC = 25;        // only the launch moment itself; later is chasing
 const SNIPE_MIN_REAL = 1.5;      // real reserve must jump past this, fast
-const SNIPE_MAX_REAL = 14;       // beyond this the easy move is gone
-const SNIPE_MAX_MULT = 1.9;      // price vs creation price ceiling
+const SNIPE_MAX_REAL = 8;        // beyond this the easy move is gone
+const SNIPE_MAX_MULT = 1.45;     // price vs creation price ceiling
 const ORDER_MIN_SOL = 0.012;     // above the 0.01 round-trip floor
-const TAKE_PROFIT = 0.30;
-const TRAIL_ARM = 0.18;          // trailing exit arms after +18%
-const TRAIL_GIVEBACK = 0.10;     // sell if price falls 10% from the peak
-const STOP_LOSS = -0.20;
-const TIME_STOP_SEC = 180;
-const DEAD_SEC = 100;            // held this long and not green: leave
+const TAKE_PROFIT = 0.16;
+const TRAIL_ARM = 0.10;          // trailing exit arms after +10%
+const TRAIL_GIVEBACK = 0.06;     // sell if price falls 6% from the peak
+const STOP_LOSS = -0.12;
+const TIME_STOP_SEC = 110;
+const DEAD_SEC = 60;             // held this long and not green: leave
 const DEAD_PNL = 0.0;
 const COOLDOWN_SEC = 240;
 const MAX_ENTRIES_PER_MINT = 1;
@@ -275,7 +275,7 @@ function entryOrders(budget: number): Order[] {
     if (size < ORDER_MIN_SOL) continue;
     // prefer the freshest, most-committed launches
     const score = c.realSol - age * 0.05;
-    cands.push({ c, score, size, slip: 2500 });
+    cands.push({ c, score, size, slip: 700 }); // refuse to chase a pumped fill
   }
 
   // Fallback breadth: only if launches dried up and we are far behind the
