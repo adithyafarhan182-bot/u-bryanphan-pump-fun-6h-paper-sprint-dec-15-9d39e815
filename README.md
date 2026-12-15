@@ -37,7 +37,7 @@ trading systematically negative. So this bot trades rarely on purpose.
   buy-dominant flow; and washed-out coins down 8–25% over five minutes
   whose flow has turned back to buys. Completed coins are never bought
   and are sold at once; each mint is traded at most once.
-- **Small orders.** At most 0.035 SOL, always under ~90% of the
+- **Small orders.** At most 0.06 SOL, always under ~90% of the
   1%-of-real-reserve per-order cap and above the 0.01 SOL round-trip
   floor, with a 6% slippage cap so a pumped fill is refused rather than
   chased.

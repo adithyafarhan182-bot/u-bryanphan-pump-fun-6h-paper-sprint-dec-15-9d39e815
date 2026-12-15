@@ -56,7 +56,7 @@ const LAMPORTS = 1e9;
 // ---- strategy constants (tuned on dev grade-local, kept round for the
 // unseen final window; nothing here is fitted to individual coins) ----
 const ORDER_MIN_SOL = 0.02;      // above the 0.01 round-trip floor
-const ORDER_MAX_SOL = 0.035;
+const ORDER_MAX_SOL = 0.06;      // fixed tx fees argue against tiny orders
 const TAKE_PROFIT = 0.11;
 const TRAIL_ARM = 0.07;          // trailing exit arms after +7%
 const TRAIL_GIVEBACK = 0.04;     // sell if price falls 4% from the peak
