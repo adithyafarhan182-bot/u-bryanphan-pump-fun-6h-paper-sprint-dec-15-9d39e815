@@ -4,13 +4,18 @@
 // orders echo that batch's seq. Deterministic: no clock, no randomness, no
 // network. All timing comes from event timestamps inside the batch stream.
 //
-// Idea: short-horizon momentum continuation on the bonding curve, but only
-// where several independent buyers are pushing volume up and the price has
-// already moved enough to clear the ~2.5% round-trip fee hurdle. Small
-// orders (well under the 1%-of-real-reserve cap), fast exits: take-profit,
-// trailing give-back, stop-loss and a hard time stop, so capital recycles
-// into fresh coins and the 20-coin round-trip guardrail is met by breadth,
-// not by forcing late trades.
+// Idea, from studying the dev window's shape (not its individual coins):
+// chasing momentum on older coins buys local tops — most pump.fun coins
+// dump within minutes and the ~2.5% round-trip fee hurdle eats the rest.
+// The one systematically positive moment is a coin's first minute: when a
+// fresh coin's real reserve jumps past ~1.5 SOL almost immediately (a
+// committed creator / first-buyer bundle), follow-on buying usually
+// carries it further before it fades. So this bot snipes that moment with
+// a small order sized under the 1%-of-real-reserve cap, exits fast
+// (take-profit, trailing give-back, stop-loss, hard time stop), and
+// recycles into the next fresh coin. Breadth across dozens of launches
+// meets the 20-coin round-trip guardrail naturally. A quiet-old-coin
+// fallback only switches on if launches dry up and breadth falls behind.
 
 type Order =
   | { side: "buy"; client_id: string; mint: string; quote_lamports: string; max_slippage_bps: number }
@@ -30,6 +35,9 @@ interface Coin {
   complete: boolean;
   entries: number;        // times we bought this mint
   cooldownUntil: number;  // timestamp before which we will not re-enter
+  createT: number;        // CreateEvent timestamp, 0 if never seen created
+  createPrice: number;    // price at creation
+  lastBuy: boolean;       // was the latest trade a buy?
 }
 
 interface Pos {
@@ -44,26 +52,20 @@ const LAMPORTS = 1e9;
 
 // ---- strategy constants (tuned on dev grade-local, kept round for the
 // unseen final window; nothing here is fitted to individual coins) ----
-const MIN_REAL_SOL = 3;          // below this the curve is too thin / rug-prone
-const MAX_REAL_SOL = 74;         // near-complete curves have little headroom
-const MOM_MIN = 0.04;            // +4% over the lookback: clears fees with room
-const MOM_MAX = 0.45;            // beyond this it is usually exhaustion
-const LOOKBACK_SEC = 90;
-const BUY_SHARE_MIN = 0.62;      // share of recent volume that is buys
-const BUY_VOL_MIN = 0.8;         // SOL of buy volume in the recent window
-const TRADES_MIN = 6;
-const BUYERS_MIN = 4;            // distinct buyers, not one wallet wash
-const ORDER_SOL = 0.3;           // target size before the reserve cap
-const ORDER_MIN_SOL = 0.03;      // comfortably above the 0.01 round-trip floor
-const TAKE_PROFIT = 0.18;
-const TRAIL_ARM = 0.10;          // trailing exit arms after +10%
-const TRAIL_GIVEBACK = 0.06;     // sell if price falls 6% from the peak
-const STOP_LOSS = -0.09;
-const TIME_STOP_SEC = 240;
-const DEAD_SEC = 130;            // held this long and barely green: leave
-const DEAD_PNL = 0.02;
+const SNIPE_AGE_SEC = 90;        // only a coin's first minute and a half
+const SNIPE_MIN_REAL = 1.5;      // real reserve must jump past this, fast
+const SNIPE_MAX_REAL = 14;       // beyond this the easy move is gone
+const SNIPE_MAX_MULT = 1.9;      // price vs creation price ceiling
+const ORDER_MIN_SOL = 0.012;     // above the 0.01 round-trip floor
+const TAKE_PROFIT = 0.30;
+const TRAIL_ARM = 0.18;          // trailing exit arms after +18%
+const TRAIL_GIVEBACK = 0.10;     // sell if price falls 10% from the peak
+const STOP_LOSS = -0.20;
+const TIME_STOP_SEC = 180;
+const DEAD_SEC = 100;            // held this long and not green: leave
+const DEAD_PNL = 0.0;
 const COOLDOWN_SEC = 240;
-const MAX_ENTRIES_PER_MINT = 2;
+const MAX_ENTRIES_PER_MINT = 1;
 
 const coins = new Map<string, Coin>();
 const positions = new Map<string, Pos>();
@@ -88,7 +90,8 @@ function coinFor(mint: string, t: number): Coin {
   let c = coins.get(mint);
   if (!c) {
     c = { mint, firstT: t, lastT: t, price: 0, realSol: 0, snaps: [], trades: [],
-          complete: false, entries: 0, cooldownUntil: 0 };
+          complete: false, entries: 0, cooldownUntil: 0,
+          createT: 0, createPrice: 0, lastBuy: false };
     coins.set(mint, c);
   }
   return c;
@@ -132,7 +135,8 @@ function ingestEvent(ev: any): void {
   if (ev.event === "CreateEvent") {
     const c = coinFor(mint, t || nowT);
     const vt = num(ev.virtual_token_reserves), vs = num(ev.virtual_sol_reserves) || num(ev.virtual_quote_reserves);
-    if (vt > 0 && vs > 0) c.price = vs / vt;
+    if (vt > 0 && vs > 0) { c.price = vs / vt; c.createPrice = c.price; }
+    c.createT = t || nowT;
     c.lastT = t || nowT;
     return;
   }
@@ -148,6 +152,7 @@ function ingestEvent(ev: any): void {
   const real = num(ev.real_sol_reserves) || num(ev.real_quote_reserves);
   if (real > 0) c.realSol = real / LAMPORTS;
   c.lastT = t || nowT;
+  c.lastBuy = ev.is_buy === true;
   c.trades.push({ t: t || nowT, buy: ev.is_buy === true,
                   sol: num(ev.sol_amount) / LAMPORTS,
                   user: typeof ev.user === "string" ? ev.user : "" });
@@ -250,52 +255,59 @@ function entryOrders(budget: number): Order[] {
   const slotsFree = Math.min(maxOpen - openCount, budget);
   if (slotsFree <= 0 || cashSol < ORDER_MIN_SOL + 0.01) return orders;
 
-  // Breadth pace: the guardrail needs 20 distinct round trips in 6 hours.
-  // If we are behind pace, relax thresholds a notch rather than forcing
-  // bad trades at the end.
-  const elapsedH = startT > 0 ? (nowT - startT) / 3600 : 0;
-  const behind = elapsedH > 1.5 && boughtMints.size < elapsedH * 4;
-  const farBehind = elapsedH > 2.5 && boughtMints.size < elapsedH * 2.5;
-  const momMin = farBehind ? 0.015 : behind ? 0.025 : MOM_MIN;
-  const shareMin = farBehind ? 0.54 : behind ? 0.58 : BUY_SHARE_MIN;
-  const volMin = farBehind ? 0.35 : behind ? 0.55 : BUY_VOL_MIN;
-  const buyersMin = farBehind ? 3 : BUYERS_MIN;
-
-  interface Cand { c: Coin; score: number; size: number; }
+  interface Cand { c: Coin; score: number; size: number; slip: number; }
   const cands: Cand[] = [];
   for (const c of coins.values()) {
-    if (c.complete || c.price <= 0) continue;
+    if (c.complete || c.price <= 0 || c.createT <= 0) continue;
     if (positions.has(c.mint) || pendingBuy.has(c.mint) || pendingSell.has(c.mint)) continue;
     if (c.entries >= MAX_ENTRIES_PER_MINT || nowT < c.cooldownUntil) continue;
-    if (nowT - c.lastT > 12) continue;                    // must be trading now
-    if (c.realSol < MIN_REAL_SOL || c.realSol > MAX_REAL_SOL) continue;
-    if (nowT - c.firstT < 25 && c.trades.length < 10) continue; // let it prove itself
-    const past = priceAgo(c, LOOKBACK_SEC) || priceAgo(c, 45);
-    if (past <= 0) continue;
-    const mom = c.price / past - 1;
-    if (mom < momMin || mom > MOM_MAX) continue;
-    const recentPast = priceAgo(c, 20);
-    if (recentPast > 0 && c.price / recentPast - 1 < -0.025) continue; // already rolling over
-    const w = windowStats(c, 60);
-    if (w.trades < TRADES_MIN || w.buyers < buyersMin) continue;
-    if (w.buyVol < volMin) continue;
-    const share = w.buyVol / Math.max(1e-9, w.buyVol + w.sellVol);
-    if (share < shareMin) continue;
-    // size: target, but never above ~90% of the per-order reserve cap
+    const age = nowT - c.createT;
+    if (age < 0 || age > SNIPE_AGE_SEC) continue;         // first minute only
+    if (nowT - c.lastT > 8 || !c.lastBuy) continue;       // still being bought
+    if (c.realSol < SNIPE_MIN_REAL || c.realSol > SNIPE_MAX_REAL) continue;
+    if (c.createPrice > 0 && c.price / c.createPrice > SNIPE_MAX_MULT) continue;
+    // someone already dumping into the launch kills the follow-on
+    const w = windowStats(c, 90);
+    if (w.sellVol > 0.35 * Math.max(w.buyVol, 1e-9)) continue;
+    // size: ~90% of the per-order reserve cap (reserve can dip by fill time)
     const capSol = (c.realSol * orderBpsCap) / 10000;
-    const size = Math.min(ORDER_SOL, capSol * 0.9, cashSol * 0.2);
+    const size = Math.min(capSol * 0.9, cashSol * 0.1);
     if (size < ORDER_MIN_SOL) continue;
-    // score: momentum quality, breadth and flow, penalising extension
-    const score = Math.min(mom, 0.25) * 2 + share + Math.min(w.buyers, 12) / 12
-                + Math.min(w.buyVol, 6) / 6 - Math.max(0, mom - 0.25);
-    cands.push({ c, score, size });
+    // prefer the freshest, most-committed launches
+    const score = c.realSol - age * 0.05;
+    cands.push({ c, score, size, slip: 2500 });
   }
+
+  // Fallback breadth: only if launches dried up and we are far behind the
+  // 20-coin pace, take quiet established coins with buy-dominant flow.
+  const elapsedH = startT > 0 ? (nowT - startT) / 3600 : 0;
+  if (cands.length === 0 && elapsedH > 2 && boughtMints.size < 12) {
+    for (const c of coins.values()) {
+      if (c.complete || c.price <= 0) continue;
+      if (positions.has(c.mint) || pendingBuy.has(c.mint) || pendingSell.has(c.mint)) continue;
+      if (c.entries >= MAX_ENTRIES_PER_MINT || nowT < c.cooldownUntil) continue;
+      if (nowT - c.firstT < 1800 || nowT - c.lastT > 12) continue;
+      if (c.realSol < 2 || c.realSol > 40) continue;
+      const past = priceAgo(c, 90);
+      if (past <= 0) continue;
+      const mom = c.price / past - 1;
+      if (mom < -0.05 || mom > 0.15) continue;
+      const w = windowStats(c, 60);
+      if (w.buyVol < 0.2 || w.buyVol > 3 || w.buyers < 2) continue;
+      if (w.buyVol / Math.max(1e-9, w.buyVol + w.sellVol) < 0.75) continue;
+      const capSol = (c.realSol * orderBpsCap) / 10000;
+      const size = Math.min(0.03, capSol * 0.9);
+      if (size < ORDER_MIN_SOL) continue;
+      cands.push({ c, score: mom, size, slip: 900 });
+    }
+  }
+
   cands.sort((a, b) => b.score - a.score || (a.c.mint < b.c.mint ? -1 : 1));
-  for (const cand of cands.slice(0, Math.min(slotsFree, 2))) {
+  for (const cand of cands.slice(0, Math.min(slotsFree, 3))) {
     pendingBuy.set(cand.c.mint, nowT);
     orders.push({ side: "buy", client_id: `b${++clientSeq}`, mint: cand.c.mint,
                   quote_lamports: String(Math.floor(cand.size * LAMPORTS)),
-                  max_slippage_bps: 900 });
+                  max_slippage_bps: cand.slip });
   }
   return orders;
 }
