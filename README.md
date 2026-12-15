@@ -19,29 +19,41 @@ all timing comes from event timestamps, so two runs are byte-identical.
 
 ## Strategy
 
-- **Selective momentum continuation.** A coin is bought only when its price
-  is up roughly 4–45% over the last ~90 seconds (enough to clear the
-  ~2.5% round-trip fee hurdle, not so much that it is exhausted), it is
-  not already rolling over in the last 20 seconds, and recent flow backs
-  the move: at least ~62% of the last minute's volume is buys, with
-  several distinct buyers rather than one wallet.
-- **Sane curves only.** Real reserve between 3 and 74 SOL: below that the
-  curve is too thin and rug-prone, near completion there is little
-  headroom left. Completed coins are never bought and are sold at once.
-- **Small orders.** Target 0.3 SOL, always under ~90% of the
+Studying the dev window (and grading early versions locally) showed the
+usual traps clearly: most pump.fun coins dump within minutes, launch
+bundles pump and fade inside a slot or two — before a 2-slot-latency fill
+can capture them — and the ~2.5% round-trip fee hurdle makes frequent
+trading systematically negative. So this bot trades rarely on purpose.
+
+- **Pacing budget.** Roughly four entries per hour at most, only the
+  single best-scoring candidate at a time. That clears the 20-coin
+  round-trip guardrail in six hours with headroom without paying the fee
+  hurdle over and over. If breadth falls behind the pace needed for 20
+  coins, flow thresholds relax a notch instead of forcing trades early.
+- **Three selective setups**, all requiring buy-dominant recent flow from
+  at least two distinct buyers and a real reserve of 2.5–60 SOL:
+  young coins (2–15 minutes old) still trending up over five minutes;
+  quiet established coins (over 30 minutes old) with strongly
+  buy-dominant flow; and washed-out coins down 8–25% over five minutes
+  whose flow has turned back to buys. Completed coins are never bought
+  and are sold at once; each mint is traded at most once.
+- **Small orders.** At most 0.035 SOL, always under ~90% of the
   1%-of-real-reserve per-order cap and above the 0.01 SOL round-trip
-  floor; at most 5 open positions and 2 new buys per batch.
-- **Fast exits.** Take-profit +18%, a trailing exit that arms at +10% and
-  sells on a 6% give-back from the peak, stop-loss −9%, a 4-minute time
-  stop, and a dead-money exit for positions that go nowhere. Capital
-  recycles into fresh coins, which is how the 20-coin round-trip
-  guardrail is met — by breadth, not by forcing late trades. If breadth
-  falls behind the pace needed for 20 coins in 6 hours, entry thresholds
-  relax a notch instead of chasing bad trades at the end.
+  floor, with a 6% slippage cap so a pumped fill is refused rather than
+  chased.
+- **Fast exits.** Take-profit +11%, a trailing exit that arms at +7% and
+  sells on a 4% give-back from the peak, stop-loss −7%, a 160-second
+  time stop, and a dead-money exit for positions that go nowhere.
 - **Defensive protocol handling.** Unknown fields are ignored, empty
   batches get an empty reply, fills and the account snapshot reconcile
   positions, and pending orders are tracked so nothing is double-bought
   or double-sold while the 2-slot latency plays out.
+
+Local dev grading (process driver, no transcripts attached) is mildly
+negative, as it is for every frequent-trading variant tried — the design
+goal is to stay close to breakeven with enough breadth and variance to
+finish above zero in the unseen final window, rather than to overfit the
+dev coins.
 
 ## Run
 
