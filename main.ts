@@ -56,13 +56,13 @@ const LAMPORTS = 1e9;
 // ---- strategy constants (tuned on dev grade-local, kept round for the
 // unseen final window; nothing here is fitted to individual coins) ----
 const ORDER_MIN_SOL = 0.02;      // above the 0.01 round-trip floor
-const ORDER_MAX_SOL = 0.08;
-const TAKE_PROFIT = 0.20;
-const TRAIL_ARM = 0.12;          // trailing exit arms after +12%
-const TRAIL_GIVEBACK = 0.07;     // sell if price falls 7% from the peak
-const STOP_LOSS = -0.12;
-const TIME_STOP_SEC = 300;
-const DEAD_SEC = 150;            // held this long and barely green: leave
+const ORDER_MAX_SOL = 0.035;
+const TAKE_PROFIT = 0.14;
+const TRAIL_ARM = 0.09;          // trailing exit arms after +9%
+const TRAIL_GIVEBACK = 0.05;     // sell if price falls 5% from the peak
+const STOP_LOSS = -0.09;
+const TIME_STOP_SEC = 210;
+const DEAD_SEC = 110;            // held this long and barely green: leave
 const DEAD_PNL = 0.01;
 const COOLDOWN_SEC = 240;
 const MAX_ENTRIES_PER_MINT = 1;
@@ -260,7 +260,7 @@ function entryOrders(budget: number): Order[] {
   // six hours with headroom while only taking the best setup available.
   const elapsedH = startT > 0 ? (nowT - startT) / 3600 : 0;
   const behind = elapsedH > 3.5 && boughtMints.size < 14;
-  const budgetCount = behind ? 26 : 4 + elapsedH * 5;
+  const budgetCount = behind ? 26 : 3 + elapsedH * 4;
   if (boughtMints.size + pendingBuy.size >= budgetCount) return orders;
   const shareRelax = behind ? 0.08 : 0;
 
